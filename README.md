@@ -138,6 +138,14 @@ Wymaga Hermesa `>=0.23.0`. Narzędzia są dostępne w następnej sesji; panel mo
 |---|---|
 | Linux | pełne — `systemctl`, gniazdo `/var/run/docker.sock` |
 | macOS | **best-effort** — gniazdo Docker Desktop `~/.docker/run/docker.sock` jest obsługiwane, fallback `newgrp` nie |
-| Windows | **best-effort** — transport to `AF_UNIX`, więc nazwany pipe `\\.\pipe\docker_engine` nie jest obsługiwany |
+| Windows | **best-effort** — Docker Desktop przez nazwany pipe `\\.\pipe\docker_engine`; `DOCKER_HOST=npipe:////./pipe/docker_engine` też działa. Zweryfikowane w CI tylko do progu wsparcia |
 
-Kryterium wsparcia: moduły się importują, serwer wtyczki startuje, panel renderuje. Reszta jest best-effort.
+Kryterium wsparcia, sprawdzane w CI na macierzy `ubuntu-latest` / `macos-latest` / `windows-latest`:
+
+```bash
+python verify/portability.py
+```
+
+Trzy kroki: moduły się importują, router dashboardu powstaje, `status` odpowiada bez wyjątku (na runnerze bez Dockera zwraca `ok:false` — to poprawna odpowiedź, nie awaria). Reszta jest best-effort.
+
+Ograniczenia Windows: `http.client` nie zna nazwanych pipe'y, więc request składa się ręcznie (`_NamedPipeHTTP`). Hijack i strumieniowy `exec` nie były tam mierzone.
