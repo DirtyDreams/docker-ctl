@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.state/
+*.log
+node_modules/
+.pytest_cache/

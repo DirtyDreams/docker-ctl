@@ -1,0 +1,46 @@
+name: docker-ctl
+kind: standalone
+version: "1.0.0"
+label: Docker
+description: >-
+  Docker — jeden adapter do Docker Engine (HTTP po gnieździe unix, bez
+  docker-py) dla dwóch powierzchni: 22 narzędzi agenta (status, logi, health,
+  action, exec, run, rm, prune, pull, compose) oraz panel w Hermes Desktop
+  z listą kontenerów, logami, health i start/stop/restart/unpause.
+  Odczyt swobodny, każda mutacja przez bramkę zgody. Montowania ścieżek
+  hosta odrzucane.
+author: coyote
+license: MIT
+manifest_version: 2
+api_version: 1
+requires_hermes: ">=0.23.0"
+provides_tools:
+  - docker_status
+  - docker_containers
+  - docker_logs
+  - docker_health
+  - docker_images
+  - docker_action
+  - docker_volumes
+  - docker_networks
+  - docker_usage
+  - docker_inspect
+  - docker_exec
+  - docker_run
+  - docker_create
+  - docker_rm
+  - docker_prune
+  - docker_compose_ps
+  - docker_compose_logs
+  - docker_compose_config
+  - docker_compose_up
+  - docker_compose_down
+  - docker_pull
+  - docker_pull_status
+provides_hooks:
+  - pre_tool_call
+tags:
+  - docker
+  - containers
+  - desktop
+  - tools
