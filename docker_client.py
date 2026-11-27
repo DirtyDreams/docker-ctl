@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import socket
+import sys
 import threading
 import time
 from pathlib import Path
@@ -58,6 +59,7 @@ configure_logging()
 SLOW_REQUEST_S = 1.0
 
 SOCKET_CANDIDATES = ("/var/run/docker.sock", str(Path.home() / ".docker/run/docker.sock"))
+WINDOWS_PIPE = r"\\.\pipe\docker_engine"
 LOG_TAIL_DEFAULT = 100
 LOG_TAIL_MAX = 5000
 # Demon przyjmuje dokładnie to (`docker run --name` odrzuca resztę), plus skrócone ID.
@@ -68,7 +70,8 @@ _NEWGRP = shutil.which("newgrp") or ""
 _NEWGRP_LOCK = threading.Lock()
 _NEWGRP_PROC = None      # jeden trwały worker newgrp na proces
 _DIRECT_DEAD = False     # ścieżka bezpośrednia dowiodła braku uprawnień — nie próbuj jej w kółko
-FIX_DAEMON = "uruchom demona: sudo systemctl start docker"
+FIX_DAEMON = ("uruchom demona: 'sudo systemctl start docker' (Linux), "
+              "Docker Desktop (macOS/Windows)")
 FIX_PERM = ("dodaj użytkownika do grupy docker (sudo usermod -aG docker $USER) "
             "i zaloguj się ponownie — proces odziedziczy grupę tylko po nowym logowaniu")
 
@@ -97,13 +100,79 @@ class _UnixHTTP(http.client.HTTPConnection):
         self.sock = s
 
 
+class _PipeFile:
+    """Nazwany pipe udający socket: ``HTTPResponse`` woła tylko ``makefile``/``read``."""
+
+    def __init__(self, raw) -> None:
+        self._raw = raw
+
+    def makefile(self, _mode: str = "rb") -> "_PipeFile":
+        return self
+
+    def read(self, size: int = -1) -> bytes:
+        return self._raw.read(size)
+
+    def readline(self, limit: int = -1) -> bytes:
+        return self._raw.readline(limit)
+
+    def readinto(self, buffer) -> int:
+        return self._raw.readinto(buffer)
+
+    def close(self) -> None:
+        self._raw.close()
+
+
+class _NamedPipeHTTP(http.client.HTTPConnection):
+    """Ten sam kontrakt HTTP po nazwanym pipe Windows — request sklejony ręcznie.
+
+    ``http.client`` umie tylko gniazda; pipe jest plikiem, więc nagłówek i ciało
+    idą jednym ``write``, a ``HTTPResponse`` parsuje odpowiedź przez ``_PipeFile``.
+    """
+
+    def __init__(self, path: str, timeout: float = 5.0) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._path = path
+
+    def connect(self) -> None:
+        self.sock = open(self._path, "r+b", buffering=0)  # type: ignore[assignment]
+
+    def request(self, method: str, url: str, body=None, headers=None, **kwargs) -> None:  # type: ignore[override]
+        self._method, self._url, self._body = method, url, body
+        self._headers = dict(headers or {})
+        if body is not None:
+            self._headers["Content-Length"] = str(len(body))
+
+    def getresponse(self) -> http.client.HTTPResponse:
+        head = [f"{self._method} {self._url} HTTP/1.1", "Host: localhost"]
+        head += [f"{k}: {v}" for k, v in self._headers.items()]
+        raw = ("\r\n".join(head) + "\r\n\r\n").encode() + (self._body or b"")
+        self.sock.write(raw)  # type: ignore[union-attr]
+        resp = http.client.HTTPResponse(_PipeFile(self.sock), method=self._method)
+        resp.begin()
+        return resp
+
+    def close(self) -> None:
+        try:
+            if self.sock is not None:
+                self.sock.close()
+        finally:
+            self.sock = None
+
+
 def socket_path() -> str:
     host = os.environ.get("DOCKER_HOST", "")
     if host.startswith("unix://"):
         return host[len("unix://"):]
+    if host.startswith("npipe://"):
+        # npipe:////./pipe/docker_engine → \\.\pipe\docker_engine
+        # Po prefiksie zostaje "\\/./pipe/docker_engine"; jeden wiodący backslash
+        # pochodzi z prefiksu, reszta z zamiany separatorów.
+        return host[len("npipe://"):].replace("/", "\\")
     if host:
         raise DockerError(f"nieobsługiwany DOCKER_HOST: {host}", "unsupported",
-                          "v1 obsługuje lokalne gniazdo unix://")
+                          "v1 obsługuje lokalne gniazdo unix:// i pipe npipe://")
+    if sys.platform.startswith("win"):
+        return WINDOWS_PIPE
     for candidate in SOCKET_CANDIDATES:
         if Path(candidate).exists():
             return candidate
@@ -138,8 +207,9 @@ def request(method: str, path: str, body: dict | None = None, timeout: float = 5
 
 def _request_direct(method: str, path: str, body: dict | None, timeout: float) -> tuple[int, bytes]:
     target = socket_path()
+    is_pipe = target.startswith("\\\\.\\pipe\\") or target.startswith("npipe:")
     try:
-        conn = _UnixHTTP(target, timeout)
+        conn = _NamedPipeHTTP(target, timeout) if is_pipe else _UnixHTTP(target, timeout)
         payload = json.dumps(body).encode() if body is not None else None
         conn.request(method, path, body=payload, headers={"Content-Type": "application/json"})
         resp = conn.getresponse()

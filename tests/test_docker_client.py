@@ -892,3 +892,47 @@ def test_configure_logging_is_idempotent_and_writes(tmp_path, monkeypatch):
     for h in own:
         h.flush()
     assert log_file.exists() and "testowy wpis" in log_file.read_text(encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- #
+# Transport: wybór gniazda per-OS (best-effort dla Windows/macOS)
+# --------------------------------------------------------------------------- #
+
+
+def test_socket_path_uses_npipe_on_windows(monkeypatch):
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.setattr(dc.sys, "platform", "win32")
+    assert dc.socket_path() == dc.WINDOWS_PIPE
+
+
+def test_socket_path_parses_npipe_docker_host(monkeypatch):
+    monkeypatch.setenv("DOCKER_HOST", "npipe:////./pipe/docker_engine")
+    assert dc.socket_path() == r"\\.\pipe\docker_engine"
+
+
+def test_named_pipe_http_speaks_http11_over_a_file(monkeypatch, tmp_path):
+    """Pipe jest plikiem: request idzie jednym write, odpowiedź parsuje HTTPResponse."""
+    import io
+
+    class FakePipe(io.BytesIO):
+        def write(self, data):
+            self.sent = data
+            return len(data)
+
+    body = b'{"ok":true}'
+    wire = b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
+    pipe = FakePipe()
+    monkeypatch.setattr(dc, "open", lambda *a, **k: pipe, raising=False)
+    monkeypatch.setattr("builtins.open", lambda *a, **k: pipe)
+
+    class OneShot(FakePipe):
+        def __init__(self):
+            super().__init__(wire)
+
+    conn = dc._NamedPipeHTTP(r"\\.\pipe\docker_engine")
+    conn.sock = OneShot()
+    conn.request("GET", "/containers/json", body=None, headers={"Content-Type": "application/json"})
+    resp = conn.getresponse()
+    assert resp.status == 200
+    assert resp.read() == body
+    assert conn.sock.sent.startswith(b"GET /containers/json HTTP/1.1\r\n")
