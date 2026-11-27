@@ -936,3 +936,61 @@ def test_named_pipe_http_speaks_http11_over_a_file(monkeypatch, tmp_path):
     assert resp.status == 200
     assert resp.read() == body
     assert conn.sock.sent.startswith(b"GET /containers/json HTTP/1.1\r\n")
+
+
+def test_named_pipe_connects_lazily(monkeypatch, tmp_path):
+    """Bez tego getresponse() sięgał po self.sock == None — wykryte w CI na Windows."""
+    import io
+
+    body = b'{"ok":true}'
+    wire = b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
+    opened = []
+
+    class Pipe:
+        """Write idzie w próżnię, read czyta odpowiedź — pipe nie jest buforem echo."""
+
+        def __init__(self):
+            self.sent = b""
+            self._in = io.BytesIO(wire)
+
+        def write(self, data):
+            self.sent += data
+            return len(data)
+
+        def read(self, size=-1):
+            return self._in.read(size)
+
+        def readline(self, limit=-1):
+            return self._in.readline(limit)
+
+        def readinto(self, buffer):
+            return self._in.readinto(buffer)
+
+        def close(self):
+            pass
+
+    def fake_open(path, mode="r+b", buffering=0):
+        opened.append(path)
+        return Pipe()
+
+    monkeypatch.setattr("builtins.open", fake_open)
+    conn = dc._NamedPipeHTTP(r"\\.\pipe\docker_engine")
+    conn.request("GET", "/_ping", body=None, headers={})
+    assert conn.sock is None          # request() sam nie łączy
+    resp = conn.getresponse()
+    assert resp.status == 200 and opened
+    assert resp.read() == body
+    assert conn.sock.sent.startswith(b"GET /_ping HTTP/1.1\r\n")
+
+
+def test_missing_pipe_is_a_daemon_down_error(monkeypatch):
+    """Brak Dockera na Windows to daemon_down, nie AttributeError."""
+    monkeypatch.setenv("DOCKER_HOST", "npipe:////./pipe/docker_engine")
+
+    def boom(*a, **k):
+        raise FileNotFoundError("pipe")
+
+    monkeypatch.setattr("builtins.open", boom)
+    with pytest.raises(dc.DockerError) as exc:
+        dc._request_direct("GET", "/_ping", None, 1.0)
+    assert exc.value.kind == "daemon_down"

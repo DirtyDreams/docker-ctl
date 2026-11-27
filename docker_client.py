@@ -143,6 +143,8 @@ class _NamedPipeHTTP(http.client.HTTPConnection):
             self._headers["Content-Length"] = str(len(body))
 
     def getresponse(self) -> http.client.HTTPResponse:
+        if self.sock is None:
+            self.connect()
         head = [f"{self._method} {self._url} HTTP/1.1", "Host: localhost"]
         head += [f"{k}: {v}" for k, v in self._headers.items()]
         raw = ("\r\n".join(head) + "\r\n\r\n").encode() + (self._body or b"")
